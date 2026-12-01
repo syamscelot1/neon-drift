@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>NEON DRIFT — one prompt, one game</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #050510; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #hint {
+    position: fixed; left: 0; right: 0; bottom: 14px; text-align: center;
+    font: 600 15px/1.4 "DejaVu Sans Mono", monospace; color: #7df9ff;
+    opacity: .55; letter-spacing: 2px; pointer-events: none; user-select: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hint">ARROWS / WASD — OR DRAG TO STEER</div>
+<script>
+"use strict";
+/* NEON DRIFT — built from one prompt. Single file, no network, no assets. */
+const cv = document.getElementById("game");
+const ctx = cv.getContext("2d");
+const DEMO = new URLSearchParams(location.search).get("demo") === "1";
+
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = Math.floor(W * DPR); cv.height = Math.floor(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+
+const TAU = Math.PI * 2;
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const dist2 = (ax, ay, bx, by) => { const dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; };
+
+const ship = { x: 0, y: 0, vx: 0, vy: 0, r: 22, alive: true };
+ship.x = W / 2; ship.y = H * 0.78;
+
+let score = 0, best = 0, lives = 3, over = false, overAt = 0;
+let asteroids = [], stars = [], parts = [], bgStars = [], trail = [];
+let spawnA = 0, spawnS = 0, elapsed = 0, shake = 0, flash = 0;
+let keys = {};
+try { best = parseInt(localStorage.getItem("neon-drift-best") || "0", 10) || 0; } catch (e) { best = 0; }
+
+for (let i = 0; i < 90; i++) bgStars.push({ x: Math.random(), y: Math.random(), s: rand(0.5, 2.2), tw: rand(0, TAU) });
+
+function reset() {
+  score = 0; lives = 3; over = false; asteroids = []; stars = []; parts = [];
+  ship.x = W / 2; ship.y = H * 0.78; ship.vx = 0; ship.vy = 0; ship.alive = true;
+  elapsed = 0; spawnA = 0; spawnS = 0;
+}
+function difficulty() { return 1 + Math.min(score / 60, 2.2); }
+
+function spawnAsteroid() {
+  const r = rand(18, 52);
+  const verts = [];
+  const n = 8 + Math.floor(rand(0, 4));
+  for (let i = 0; i < n; i++) verts.push(rand(0.7, 1.25));
+  asteroids.push({
+    x: rand(r, W - r), y: -r - 10, r,
+    vy: rand(140, 260) * difficulty(), vx: rand(-40, 40),
+    rot: rand(0, TAU), vr: rand(-1.2, 1.2), verts, hue: rand(280, 320)
+  });
+}
+function spawnStar() {
+  const demoY = DEMO ? rand(-30, H * 0.45) : -30;
+  const demoVy = DEMO ? rand(220, 340) : rand(120, 190);
+  stars.push({ x: rand(30, W - 30), y: demoY, r: 16, vy: demoVy, rot: 0, vr: rand(1.5, 3) });
+}
+function burst(x, y, color, n, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, TAU), sp = rand(speed * 0.3, speed);
+    parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: rand(0.4, 0.9), max: 0.9, color, r: rand(2, 5) });
+  }
+}
+function explodeShip() {
+  burst(ship.x, ship.y, "#00f0ff", 46, 420);
+  burst(ship.x, ship.y, "#ff2d95", 30, 300);
+  burst(ship.x, ship.y, "#ffffff", 18, 520);
+  shake = 18; flash = 0.55; ship.alive = false;
+}
+function gameOver() {
+  over = true; overAt = elapsed;
+  if (score > best) {
+    best = score;
+    try { localStorage.setItem("neon-drift-best", String(best)); } catch (e) { /* private mode */ }
+  }
+}
+
+window.addEventListener("keydown", e => {
+  keys[e.key.toLowerCase()] = true;
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(e.key.toLowerCase())) e.preventDefault();
+  if ((e.key === "r" || e.key === "R" || e.key === " ") && over) reset();
+});
+window.addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
+
+let pointer = null;
+cv.addEventListener("pointerdown", e => { pointer = { x: e.clientX, y: e.clientY }; if (over) reset(); });
+window.addEventListener("pointermove", e => { if (pointer) { pointer.x = e.clientX; pointer.y = e.clientY; } });
+window.addEventListener("pointerup", () => { pointer = null; });
+
+/* Demo autopilot: steer to the nearest star, dodge the nearest threat. */
+function autopilot(dt) {
+  let tx = ship.x, ty = ship.y;
+  let threat = null, td = Infinity;
+  for (const a of asteroids) {
+    const d = dist2(ship.x, ship.y, a.x, a.y);
+    if (a.y < ship.y + 40 && d < td) { td = d; threat = a; }
+  }
+  if (threat && td < 190 * 190) {
+    tx = ship.x + (ship.x < threat.x ? -170 : 170);
+    ty = ship.y;
+  } else {
+    let st = null, sd = Infinity;
+    for (const s of stars) {
+      const d = dist2(ship.x, ship.y, s.x, s.y);
+      if (d < sd) { sd = d; st = s; }
+    }
+    if (st) { tx = st.x; ty = st.y + 40; }
+  }
+  const dx = clamp(tx, 30, W - 30) - ship.x, dy = clamp(ty, 60, H - 60) - ship.y;
+  ship.vx += clamp(dx * 6, -2600, 2600) * dt;
+  ship.vy += clamp(dy * 6, -2600, 2600) * dt;
+}
+
+function step(dt) {
+  elapsed += dt;
+  const d = difficulty();
+  spawnA -= dt; spawnS -= dt;
+  if (spawnA <= 0) { spawnAsteroid(); spawnA = rand(0.55, 1.05) / d; }
+  if (spawnS <= 0) { spawnStar(); spawnS = DEMO ? rand(0.45, 0.85) : rand(0.7, 1.4); }
+
+  if (ship.alive && !over) {
+    if (DEMO) autopilot(dt);
+    else {
+      const ax = (keys["arrowright"] || keys["d"] ? 1 : 0) - (keys["arrowleft"] || keys["a"] ? 1 : 0);
+      const ay = (keys["arrowdown"] || keys["s"] ? 1 : 0) - (keys["arrowup"] || keys["w"] ? 1 : 0);
+      ship.vx += ax * 2600 * dt; ship.vy += ay * 2600 * dt;
+      if (pointer) {
+        ship.vx += clamp((pointer.x - ship.x) * 8, -2600, 2600) * dt;
+        ship.vy += clamp((pointer.y - 90 - ship.y) * 8, -2600, 2600) * dt;
+      }
+    }
+    ship.vx *= Math.pow(0.12, dt); ship.vy *= Math.pow(0.12, dt);
+    ship.x = clamp(ship.x + ship.vx * dt, 26, W - 26);
+    ship.y = clamp(ship.y + ship.vy * dt, 60, H - 50);
+    trail.push({ x: ship.x, y: ship.y + 18, life: 0.35 });
+    if (Math.random() < 0.7) parts.push({
+      x: ship.x + rand(-6, 6), y: ship.y + 20, vx: rand(-20, 20), vy: rand(120, 220),
+      life: rand(0.2, 0.45), max: 0.45, color: "#00f0ff", r: rand(1.5, 3.5)
+    });
+  }
+  if (trail.length > 26) trail.shift();
+
+  for (const a of asteroids) { a.y += a.vy * dt; a.x += a.vx * dt; a.rot += a.vr * dt; }
+  for (const s of stars) { s.y += s.vy * dt; s.rot += s.vr * dt; }
+  for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.98; p.vy *= 0.98; p.life -= dt; }
+  for (const t of trail) t.life -= dt;
+  asteroids = asteroids.filter(a => a.y < H + 80);
+  stars = stars.filter(s => s.y < H + 40);
+  parts = parts.filter(p => p.life > 0);
+  trail = trail.filter(t => t.life > 0);
+
+  if (ship.alive && !over) {
+    for (const a of asteroids) {
+      if (dist2(ship.x, ship.y, a.x, a.y) < (ship.r * 0.8 + a.r * 0.85) ** 2) {
+        burst(a.x, a.y, "#ff9de2", 22, 260);
+        asteroids.splice(asteroids.indexOf(a), 1);
+        lives -= 1; explodeShip();
+        if (lives <= 0) gameOver();
+        else setTimeout(() => { if (!over) { ship.alive = true; ship.x = W / 2; ship.y = H * 0.78; ship.vx = 0; ship.vy = 0; } }, 900);
+        break;
+      }
+    }
+    for (const s of stars) {
+      if (dist2(ship.x, ship.y, s.x, s.y) < (ship.r + s.r + 6) ** 2) {
+        burst(s.x, s.y, "#ffd23f", 16, 200);
+        stars.splice(stars.indexOf(s), 1);
+        score += 10;
+      }
+    }
+  }
+  if (over && DEMO && elapsed - overAt > 1.6) reset();
+  shake = Math.max(0, shake - 40 * dt);
+  flash = Math.max(0, flash - 1.4 * dt);
+}
+
+function drawShip() {
+  ctx.save();
+  ctx.translate(ship.x, ship.y);
+  ctx.shadowColor = "#00f0ff"; ctx.shadowBlur = 26;
+  const tilt = clamp(ship.vx / 1400, -0.45, 0.45);
+  ctx.rotate(tilt);
+  const g = ctx.createLinearGradient(0, -26, 0, 20);
+  g.addColorStop(0, "#b6fbff"); g.addColorStop(0.45, "#00e5ff"); g.addColorStop(1, "#0077ff");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(0, -26); ctx.lineTo(17, 14); ctx.lineTo(7, 8); ctx.lineTo(0, 16); ctx.lineTo(-7, 8); ctx.lineTo(-17, 14);
+  ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "#ff2d95";
+  ctx.beginPath(); ctx.arc(0, -4, 5, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+function drawAsteroid(a) {
+  ctx.save();
+  ctx.translate(a.x, a.y); ctx.rotate(a.rot);
+  ctx.shadowColor = "#ff2d95"; ctx.shadowBlur = 14;
+  ctx.fillStyle = "#2a2138";
+  ctx.strokeStyle = "#ff7ad9"; ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  const n = a.verts.length;
+  for (let i = 0; i < n; i++) {
+    const ang = (i / n) * TAU, r = a.r * a.verts[i];
+    if (i === 0) ctx.moveTo(Math.cos(ang) * r, Math.sin(ang) * r);
+    else ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r);
+  }
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "rgba(255,122,217,.25)";
+  ctx.beginPath(); ctx.arc(-a.r * 0.25, -a.r * 0.2, a.r * 0.22, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+function drawStar(s) {
+  ctx.save();
+  ctx.translate(s.x, s.y); ctx.rotate(s.rot);
+  ctx.shadowColor = "#ffd23f"; ctx.shadowBlur = 20;
+  ctx.fillStyle = "#ffe98a";
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const ang = (i / 8) * TAU - Math.PI / 2, r = i % 2 === 0 ? s.r : s.r * 0.42;
+    if (i === 0) ctx.moveTo(Math.cos(ang) * r, Math.sin(ang) * r);
+    else ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function draw() {
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-shake, shake) * 0.5, rand(-shake, shake) * 0.5);
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "#0a0620"); bg.addColorStop(0.55, "#12082e"); bg.addColorStop(1, "#050510");
+  ctx.fillStyle = bg; ctx.fillRect(-20, -20, W + 40, H + 40);
+
+  for (const s of bgStars) {
+    const a = 0.35 + 0.6 * Math.abs(Math.sin(elapsed * 1.4 + s.tw));
+    ctx.globalAlpha = a; ctx.fillStyle = "#cfe9ff";
+    ctx.fillRect(s.x * W, ((s.y + elapsed * 0.012) % 1) * H, s.s, s.s * 3);
+  }
+  ctx.globalAlpha = 1;
+
+  for (const t of trail) {
+    ctx.globalAlpha = Math.max(0, t.life / 0.35) * 0.5;
+    ctx.fillStyle = "#00e5ff";
+    ctx.beginPath(); ctx.arc(t.x, t.y, 7, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (const s of stars) drawStar(s);
+  for (const a of asteroids) drawAsteroid(a);
+  for (const p of parts) {
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  if (ship.alive) drawShip();
+
+  /* HUD */
+  ctx.textBaseline = "top";
+  ctx.shadowColor = "#00f0ff"; ctx.shadowBlur = 12;
+  ctx.fillStyle = "#eafcff";
+  ctx.font = "700 44px 'DejaVu Sans Mono', monospace";
+  ctx.fillText("SCORE " + score, 28, 26);
+  ctx.font = "600 26px 'DejaVu Sans Mono', monospace";
+  ctx.fillStyle = "#9be8ff";
+  ctx.fillText("BEST " + best, 28, 84);
+  ctx.shadowBlur = 0;
+  for (let i = 0; i < 3; i++) {
+    const hx = W - 40 - i * 52, hy = 48;
+    ctx.save(); ctx.translate(hx, hy);
+    ctx.shadowColor = "#ff2d95"; ctx.shadowBlur = i < lives ? 14 : 0;
+    ctx.fillStyle = i < lives ? "#ff2d95" : "rgba(255,45,149,.18)";
+    ctx.beginPath();
+    ctx.moveTo(0, 12);
+    ctx.bezierCurveTo(-16, -4, -9, -16, 0, -7);
+    ctx.bezierCurveTo(9, -16, 16, -4, 0, 12);
+    ctx.fill(); ctx.restore();
+  }
+
+  if (over) {
+    ctx.fillStyle = "rgba(5,5,16,.72)"; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = "center";
+    ctx.shadowColor = "#ff2d95"; ctx.shadowBlur = 30;
+    ctx.fillStyle = "#ff5db1";
+    ctx.font = "800 84px 'DejaVu Sans Mono', monospace";
+    ctx.fillText("GAME OVER", W / 2, H * 0.36);
+    ctx.shadowColor = "#00f0ff"; ctx.shadowBlur = 18;
+    ctx.fillStyle = "#eafcff";
+    ctx.font = "700 54px 'DejaVu Sans Mono', monospace";
+    ctx.fillText("SCORE  " + score, W / 2, H * 0.47);
+    ctx.font = "600 34px 'DejaVu Sans Mono', monospace";
+    ctx.fillStyle = "#9be8ff";
+    ctx.fillText("BEST  " + best, W / 2, H * 0.53);
+    ctx.fillStyle = "#ffd23f";
+    ctx.font = "700 32px 'DejaVu Sans Mono', monospace";
+    ctx.fillText(DEMO ? "RESTARTING…" : "PRESS R OR TAP TO FLY AGAIN", W / 2, H * 0.62);
+    ctx.textAlign = "left";
+  }
+  ctx.restore();
+  if (flash > 0) { ctx.fillStyle = "rgba(255,255,255," + flash.toFixed(3) + ")"; ctx.fillRect(0, 0, W, H); }
+}
+
+let last = performance.now();
+const DRIVE = new URLSearchParams(location.search).get("drive") === "1";
+window.__NEON_DRIFT__ = { get score() { return score; }, get lives() { return lives; }, get over() { return over; }, get asteroids() { return asteroids.length; },
+  step(dt) { if (!over || DEMO) step(dt); draw(); } };
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  if (!over || DEMO) step(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+if (!DRIVE) requestAnimationFrame(frame); else draw();
+</script>
+</body>
+</html>
