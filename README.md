@@ -1,8 +1,8 @@
 # NEON DRIFT — one prompt, one game
 
-[![make.fun bounty](https://make.fun/badge/bounty/post-x-the-agent-builds-a-game-from-20261201-0800)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800)
-[![make.fun](https://make.fun/badge/makefun)](https://make.fun)
-[![NEON DRIFT](https://make.fun/badge/build/neon-drift)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800)
+[![make.fun · post-x-the-agent-builds-a-game-from-20261201-0800](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261201-0800.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800?utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261201-0800)
+[![rank](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261201-0800/syamscelot1/neon-drift/rank.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261201-0800)
+[![reward](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261201-0800/syamscelot1/neon-drift/reward.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800?utm_source=github&utm_medium=readme&utm_campaign=post-x-the-agent-builds-a-game-from-20261201-0800)
 
 An entry for the make.fun bounty **[The agent builds a game from one prompt](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800)** ($100, 1–2 Dec 2026).
 
